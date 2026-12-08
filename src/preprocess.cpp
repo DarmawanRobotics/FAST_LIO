@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <limits>
 #include "preprocess.h"
 
 #include <pcl/common/common.h>
@@ -46,11 +48,13 @@ void Preprocess::set(bool feat_en, int lid_type, double bld, int pfilt_num)
   point_filter_num = pfilt_num;
 }
 
+#ifndef FASTLIO_NO_LIVOX
 void Preprocess::process(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg, PointCloudXYZI::Ptr& pcl_out)
 {
   avia_handler(msg);
   *pcl_out = pl_surf;
 }
+#endif
 
 void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, PointCloudXYZI::Ptr& pcl_out)
 {
@@ -87,6 +91,10 @@ void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, Po
       mid360_handler(msg);
       break;
 
+    case RS:
+      rs_handler(msg);
+      break;
+
     default:
       default_handler(msg);
       break;
@@ -94,6 +102,7 @@ void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, Po
   *pcl_out = pl_surf;
 }
 
+#ifndef FASTLIO_NO_LIVOX
 void Preprocess::avia_handler(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg)
 {
   pl_surf.clear();
@@ -194,6 +203,8 @@ void Preprocess::avia_handler(const livox_ros_driver2::msg::CustomMsg::UniquePtr
     }
   }
 }
+
+#endif  // FASTLIO_NO_LIVOX
 
 void Preprocess::oust64_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg)
 {
@@ -1076,4 +1087,68 @@ bool Preprocess::edge_jump_judge(const PointCloudXYZI& pl, vector<orgtype>& type
   }
 
   return true;
+}
+
+// RoboSense LiDARs (e.g. the two Airy units of a DEEP Robotics Lynx S10, merged into one cloud by
+// the vendor driver): fields x y z intensity ring timestamp, timestamp = float64 absolute seconds.
+// FAST-LIO wants each point's offset from the scan start in ms (curvature) and the latest point
+// last, hence the sort. The scan starts at its earliest point: a merged cloud's header is one
+// sensor's first point, and the other sensor's points may start before it.
+// Adapted from TransformBrino/goai2026-s10-patrol (GPL-2.0), perception/FAST_LIO_src.
+void Preprocess::rs_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg)
+{
+  pl_surf.clear();
+  pl_corn.clear();
+  pl_full.clear();
+  scan_beg_time = -1.0;
+  pcl::PointCloud<rs_ros::Point> pl_orig;
+  pcl::fromROSMsg(*msg, pl_orig);
+  const int plsize = pl_orig.points.size();
+  if (plsize == 0)
+    return;
+  double t_first = std::numeric_limits<double>::infinity();
+  double t_last = -std::numeric_limits<double>::infinity();
+  for (const auto &p : pl_orig.points)
+  {
+    if (!std::isfinite(p.timestamp)) continue;
+    t_first = std::min(t_first, p.timestamp);
+    t_last = std::max(t_last, p.timestamp);
+  }
+  if (!std::isfinite(t_first))
+    return;
+  scan_beg_time = t_first;
+  static int reported = 0;  // what the timestamps look like, for the first scans
+  if (reported < 3)
+  {
+    reported++;
+    const double hdr = rclcpp::Time(msg->header.stamp).seconds();
+    RCLCPP_INFO(rclcpp::get_logger("fast_lio"),
+                "RS scan: %d points, first point %.4f s before the header, span %.4f s, header %.3f",
+                plsize, hdr - t_first, t_last - t_first, hdr);
+  }
+  if (t_last - t_first > 0.5)
+    RCLCPP_WARN(rclcpp::get_logger("fast_lio"),
+                "RS scan spans %.3f s: are the merged LiDARs' clocks synchronised?", t_last - t_first);
+  pl_surf.reserve(plsize / (point_filter_num > 0 ? point_filter_num : 1) + 8);
+  for (int i = 0; i < plsize; i++)
+  {
+    const auto &p = pl_orig.points[i];
+    if (i % point_filter_num != 0) continue;
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(p.timestamp)) continue;
+    const double range2 = p.x * p.x + p.y * p.y + p.z * p.z;
+    if (range2 < (blind * blind)) continue;
+    PointType added_pt;
+    added_pt.normal_x = 0;
+    added_pt.normal_y = 0;
+    added_pt.normal_z = 0;
+    added_pt.x = p.x;
+    added_pt.y = p.y;
+    added_pt.z = p.z;
+    added_pt.intensity = p.intensity;
+    added_pt.curvature = float((p.timestamp - t_first) * 1000.0);  // ms since the scan start
+    pl_surf.points.push_back(added_pt);
+  }
+  std::sort(pl_surf.points.begin(), pl_surf.points.end(),
+            [](const PointType &a, const PointType &b) { return a.curvature < b.curvature; });
+  given_offset_time = true;
 }

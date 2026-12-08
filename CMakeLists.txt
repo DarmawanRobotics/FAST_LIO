@@ -66,7 +66,9 @@ find_package(std_srvs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(pcl_ros REQUIRED)
 find_package(pcl_conversions REQUIRED)
-find_package(livox_ros_driver2 REQUIRED)
+# Livox is optional: without livox_ros_driver2 (a robot with RoboSense LiDARs, e.g. the Lynx S10)
+# the node builds without the Livox CustomMsg input (lidar_type 1).
+find_package(livox_ros_driver2 QUIET)
 find_package(rosidl_default_generators REQUIRED)
 
 set(dependencies
@@ -80,8 +82,13 @@ set(dependencies
   visualization_msgs
   pcl_ros
   pcl_conversions
-  livox_ros_driver2
 )
+if(livox_ros_driver2_FOUND)
+  list(APPEND dependencies livox_ros_driver2)
+else()
+  message(STATUS "livox_ros_driver2 not found: building without Livox CustomMsg input (lidar_type 1)")
+  add_definitions(-DFASTLIO_NO_LIVOX)
+endif()
 
 # Thirdparty libraries
 find_package(Eigen3 REQUIRED)
