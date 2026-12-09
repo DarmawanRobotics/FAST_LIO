@@ -1,0 +1,55 @@
+# DEEP Robotics Lynx S10: two RoboSense Airy merged by the vendor driver into /LIDAR/POINTS
+# (frame lidar_link, 10 Hz, float64 timestamp per point, header = first point) and the robot's
+# IMU republished by s10_driver as /s10/imu (frame imu_link, 200 Hz, same clock).
+# FAST-LIO's stock values; only what the sensors force differs. After the s10_airy.yaml of
+# TransformBrino/goai2026-s10-patrol, run on an S10. Odometry only: no map is saved.
+/**:
+    ros__parameters:
+        feature_extract_enable: false
+        point_filter_num: 3
+        max_iteration: 3
+        filter_size_surf: 0.5
+        filter_size_map: 0.5
+        cube_side_length: 1000.0
+        runtime_pos_log_enable: false
+        map_file_path: ""
+
+        common:
+            lid_topic: "/LIDAR/POINTS"
+            imu_topic: "/s10/imu"
+            time_sync_en: false
+            time_offset_lidar_to_imu: 0.0
+
+        preprocess:
+            lidar_type: 5                # RoboSense: float64 absolute timestamp per point
+            scan_line: 96                # Airy
+            scan_rate: 10
+            timestamp_unit: 0            # not used by lidar_type 5
+            blind: 0.5                   # m: the robot's own body (as run on the S10)
+
+        mapping:
+            acc_cov: 0.1
+            gyr_cov: 0.1
+            b_acc_cov: 0.0001
+            b_gyr_cov: 0.0001
+            fov_degree: 360.0
+            det_range: 100.0
+            extrinsic_est_en: false
+            # lidar_link in imu_link (s10_description: imu_link at 0.00952 0.03409 0.05630 from
+            # base_link, lidar_link = base_link, same rotation)
+            extrinsic_T: [ -0.00952, -0.03409, -0.05630 ]
+            extrinsic_R: [ 1., 0., 0.,
+                           0., 1., 0.,
+                           0., 0., 1. ]
+
+        publish:
+            path_en: false
+            effect_map_en: false
+            map_en: false
+            scan_publish_en: true
+            dense_publish_en: false
+            scan_bodyframe_pub_en: true
+
+        pcd_save:
+            pcd_save_en: false
+            interval: -1
