@@ -1,5 +1,44 @@
 > ROS2 Fork repo maintainer: [Ericsiii](https://github.com/Ericsii)
 
+## DarmawanRobotics fork, branch `dharma`
+
+The branch that [Dharma](https://github.com/DarmawanRobotics/Dharma) builds (its `external.repos`): the upstream `ROS2` branch plus
+
+- C++17 from ROS 2 Iron on, which Jazzy needs (Foxy and Humble keep C++14);
+- `livox_ros_driver2` optional: a robot without a Livox LiDAR needs neither the driver nor Livox-SDK2 ([below](#without-livox_ros_driver2));
+- a RoboSense input, `lidar_type: 5` ([below](#robosense-input-lidar_type-5)), and `config/s10_airy.yaml` for the DEEP Robotics Lynx S10 (two RoboSense Airy).
+
+CI (`.github/workflows/build.yml`) builds it on Humble and Jazzy with and without `livox_ros_driver2` and starts the node once with `config/s10_airy.yaml`.
+
+### Without livox_ros_driver2
+
+When CMake does not find `livox_ros_driver2`, it says `livox_ros_driver2 not found: building without Livox CustomMsg input (lidar_type 1)` and builds `fastlio_mapping` without that input. The `PointCloud2` inputs (`lidar_type` 2 to 5) are the same in both builds. `package.xml` still lists the driver, so that colcon builds it first when it is in the workspace; rosdep has no key for it, so skip it:
+
+```bash
+rosdep install --from-paths src --ignore-src -y --skip-keys livox_ros_driver2
+colcon build --packages-up-to fast_lio
+```
+
+- A driver added or removed later takes a new CMake configure: `colcon build --packages-select fast_lio --cmake-clean-cache`.
+- Without the driver, `lidar_type: 1` (also the default when a config sets none) reads the LiDAR topic as a plain `PointCloud2` with no per-point time: set the `lidar_type` of your LiDAR.
+
+### RoboSense input (lidar_type 5)
+
+`preprocess.lidar_type: 5` reads a `sensor_msgs/PointCloud2` with the fields of rslidar_sdk's XYZIRT points: `x`, `y`, `z`, `intensity` (float32), `ring` (uint16) and `timestamp` (float64, the absolute time of the point in seconds). PCL does not read a field of another type (it warns `Failed to find match for field`).
+
+- The points may come in any order, also from several LiDARs merged into one cloud: the scan starts at its earliest point, not at the header stamp, and its points are sorted by time for the de-skewing.
+- The first three scans log their size, their time span and how far the first point is before the header; a span over 0.5 s logs a warning (merged LiDARs on different clocks).
+- `blind` and `point_filter_num` apply; `feature_extract_enable`, `scan_line`, `scan_rate` and `timestamp_unit` are not used.
+- As with every LiDAR, the IMU must be on the LiDAR's clock.
+
+`config/s10_airy.yaml` is the config of the Lynx S10: the vendor driver merges the two Airy into `/LIDAR/POINTS` (frame `lidar_link`, 10 Hz, about 91k points, header = first point, 0.1 s span) and `s10_driver` publishes the IMU as `/s10/imu` (200 Hz, same clock). The extrinsic is the one of s10_description; the 0.5 m blind radius drops the robot's own body. Odometry only: no map, no path, no PCD. On the S10's RK3588 it keeps up with the 10 Hz scans on about a quarter of one Cortex-A76 core.
+
+```bash
+ros2 launch fast_lio mapping.launch.py config_file:=s10_airy.yaml rviz:=false
+```
+
+Dharma starts it itself for a robot whose `robot.odometry.method` is `fast_lio` (the S10 profile of dharma_robots). The handler and the S10 values are adapted from [TransformBrino/goai2026-s10-patrol](https://github.com/TransformBrino/goai2026-s10-patrol) (`perception/FAST_LIO_src`, GPL-2.0 like FAST-LIO), which runs FAST-LIO on an S10.
+
 ## Related Works and Extended Application
 
 **SLAM:**
@@ -80,6 +119,7 @@ Follow [livox_ros_driver2 Installation](https://github.com/Livox-SDK/livox_ros_d
 You can also use the one I modified [livox_ros_driver2](https://github.com/Ericsii/livox_ros_driver2/tree/feature/use-standard-unit)
 
 *Remarks:*
+- On the branch `dharma` of this fork the driver is optional: see [Without livox_ros_driver2](#without-livox_ros_driver2).
 - Since the FAST-LIO must support Livox serials LiDAR firstly, so the **livox_ros_driver** must be installed and **sourced** before run any FAST-LIO launch file.
 - How to source? The easiest way is add the line ``` source $Licox_ros_driver_dir$/devel/setup.bash ``` to the end of file ``` ~/.bashrc ```, where ``` $Licox_ros_driver_dir$ ``` is the directory of the livox ros driver workspace (should be the ``` ws_livox ``` directory if you completely followed the livox official document).
 
