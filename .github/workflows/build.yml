@@ -1,0 +1,111 @@
+# fast_lio built both ways it can be: with livox_ros_driver2 (the Livox CustomMsg input,
+# lidar_type 1) and without it (FASTLIO_NO_LIVOX), on Humble (C++14) and Jazzy (C++17), then
+# started once with the S10 config (lidar_type 5). The Livox pins are the ones Dharma builds
+# (its external.repos and scripts/provision.sh).
+name: build
+
+on:
+  push:
+    branches: [dharma]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.distro }}, ${{ matrix.livox && 'with' || 'without' }} livox_ros_driver2
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+        livox: [false, true]
+    container: ros:${{ matrix.distro }}-ros-base
+    env:
+      LIVOX: ${{ matrix.livox }}
+      LIVOX_SDK_REF: c0796f04c143143899c87a773d9f6b7136453c0b # Livox-SDK2 master, 2026-12-07
+      LIVOX_DRIVER_REF: 92193a962b00fa7ce719f26219aaa182bdb90b27 # JasonY85 branch humble, 2026-12-07
+      ROS_LOCALHOST_ONLY: "1" # humble
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST # jazzy
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src/FAST_LIO
+          submodules: recursive # include/ikd-Tree
+      - name: Livox-SDK2 and livox_ros_driver2
+        if: matrix.livox
+        run: |
+          sdk=$(mktemp -d)
+          git -C "$sdk" init -q
+          git -C "$sdk" fetch -q --depth 1 https://github.com/Livox-SDK/Livox-SDK2.git "$LIVOX_SDK_REF"
+          git -C "$sdk" checkout -q FETCH_HEAD
+          # GCC 13 (Ubuntu 24.04) no longer includes <cstdint> transitively; the SDK relies on it
+          cmake -S "$sdk" -B "$sdk/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-include cstdint"
+          cmake --build "$sdk/build" -j"$(nproc)"
+          cmake --install "$sdk/build"
+          ldconfig
+          git init -q src/livox_ros_driver2
+          git -C src/livox_ros_driver2 fetch -q --depth 1 \
+            https://github.com/JasonY85/livox_ros_driver2.git "$LIVOX_DRIVER_REF"
+          git -C src/livox_ros_driver2 checkout -q FETCH_HEAD
+      - name: ROS dependencies
+        run: |
+          apt-get update
+          # FindPythonLibs (matplotlibcpp) needs the Python headers, which package.xml does not list
+          apt-get install -y --no-install-recommends python3-dev
+          rosdep update --rosdistro "$ROS_DISTRO"
+          # rosdep has no key for livox_ros_driver2, a source package: skipped, as the README says
+          rosdep install --from-paths src --ignore-src -y --rosdistro "$ROS_DISTRO" \
+            --skip-keys livox_ros_driver2
+      - name: Build
+        run: |
+          # shellcheck disable=SC1090 # the ROS setup of the image
+          source "/opt/ros/$ROS_DISTRO/setup.bash"
+          colcon build --event-handlers console_cohesion+
+      - name: The Livox input is built exactly when the driver is there
+        run: |
+          if grep -q FASTLIO_NO_LIVOX build/fast_lio/CMakeFiles/fastlio_mapping.dir/flags.make; then
+            no_livox=true
+          else
+            no_livox=false
+          fi
+          # the symbols first: grep -q in a pipe would end nm with SIGPIPE (pipefail)
+          symbols=$(nm -D --undefined-only install/fast_lio/lib/fast_lio/fastlio_mapping)
+          if grep -q livox_ros_driver2 <<< "$symbols"; then
+            custom_msg=true
+          else
+            custom_msg=false
+          fi
+          echo "FASTLIO_NO_LIVOX defined: $no_livox; CustomMsg type support used: $custom_msg"
+          if [ "$LIVOX" = true ]; then expected="false true"; else expected="true false"; fi
+          if [ "$no_livox $custom_msg" != "$expected" ]; then
+            echo "::error::expected FASTLIO_NO_LIVOX defined / CustomMsg used: $expected"
+            exit 1
+          fi
+      - name: The node starts with config/s10_airy.yaml
+        run: |
+          # shellcheck disable=SC1090,SC1091 # the ROS setup of the image and of the workspace
+          source "/opt/ros/$ROS_DISTRO/setup.bash"
+          source install/setup.bash
+          install/fast_lio/lib/fast_lio/fastlio_mapping \
+            --ros-args --params-file src/FAST_LIO/config/s10_airy.yaml > run.log 2>&1 &
+          pid=$!
+          sleep 10
+          running=true
+          kill -0 "$pid" 2> /dev/null || running=false
+          kill -INT "$pid" 2> /dev/null || true
+          sleep 2
+          kill -KILL "$pid" 2> /dev/null || true
+          cat run.log
+          if [ "$running" != true ]; then
+            echo "::error::fastlio_mapping exited within 10 s"
+            exit 1
+          fi
+          grep -q "p_pre->lidar_type 5" run.log
+          grep -q "Node init finished." run.log
