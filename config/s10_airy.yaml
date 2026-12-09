@@ -1,13 +1,18 @@
 # DEEP Robotics Lynx S10: two RoboSense Airy merged by the vendor driver into /LIDAR/POINTS
 # (frame lidar_link, 10 Hz, float64 timestamp per point, header = first point) and the robot's
 # IMU republished by s10_driver as /s10/imu (frame imu_link, 200 Hz, same clock).
-# FAST-LIO's stock values; only what the sensors force differs. After the s10_airy.yaml of
-# TransformBrino/goai2026-s10-patrol, run on an S10. Odometry only: no map is saved.
+# FAST-LIO's stock values or more precise, never less (owner's rule); otherwise only what the
+# sensors force differs. After the s10_airy.yaml of TransformBrino/goai2026-s10-patrol, run on an
+# S10. Odometry only: no map is saved.
 /**:
     ros__parameters:
         feature_extract_enable: false
-        point_filter_num: 3
-        max_iteration: 3
+        # More precise than stock (3, 3) on the S10's spare CPU (2026-12-09: FAST-LIO alone on
+        # core 6 at ~20 %, its OpenMP workers on 5 and 7): every second raw point instead of
+        # every third, up to 4 IEKF iterations. The 0.5 m voxels stay stock until a drive shows
+        # /Odometry keeping up (stamps under ~0.15 s old) with these.
+        point_filter_num: 2
+        max_iteration: 4
         filter_size_surf: 0.5
         filter_size_map: 0.5
         cube_side_length: 1000.0
