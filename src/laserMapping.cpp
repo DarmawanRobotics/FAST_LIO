@@ -304,7 +304,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     // a RoboSense scan starts at its earliest point, which need not be the header stamp
     time_buffer.push_back(p_pre->lidar_type == RS && p_pre->scan_beg_time > 0 ? p_pre->scan_beg_time : cur_time);
     last_timestamp_lidar = cur_time;
-    s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
+    if (scan_count < MAXN) s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;  // MAXN scans: 20 h at 10 Hz
     mtx_buffer.unlock();
     sig_buffer.notify_all();
 }
@@ -346,7 +346,7 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     lidar_buffer.push_back(ptr);
     time_buffer.push_back(last_timestamp_lidar);
     
-    s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
+    if (scan_count < MAXN) s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;  // MAXN scans: 20 h at 10 Hz
     mtx_buffer.unlock();
     sig_buffer.notify_all();
 }
@@ -933,7 +933,9 @@ public:
         {
             sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
         }
-        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 10, imu_cbk);
+        // 2000 samples (10 s at 200 Hz): the timer processes a whole scan on this thread, and a depth of
+        // 10 (50 ms) dropped IMU samples whenever a scan took longer (the ROS 1 original keeps 200000)
+        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 2000, imu_cbk);
         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 20);
         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 20);
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 20);
