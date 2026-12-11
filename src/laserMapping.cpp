@@ -93,6 +93,7 @@ double res_mean_last = 0.05, total_residual = 0.0;
 double last_timestamp_lidar = 0, last_timestamp_imu = -1.0;
 double gyr_cov = 0.1, acc_cov = 0.1, b_gyr_cov = 0.0001, b_acc_cov = 0.0001;
 double filter_size_corner_min = 0, filter_size_surf_min = 0, filter_size_map_min = 0, fov_deg = 0;
+int mp_threads = MP_PROC_NUM;  // threads of the surface search (MP_EN builds)
 double cube_len = 0, HALF_FOV_COS = 0, FOV_DEG = 0, total_distance = 0, lidar_end_time = 0, first_lidar_time = 0.0;
 int    effct_feat_num = 0, time_log_counter = 0, scan_count = 0, publish_count = 0;
 int    iterCount = 0, feats_down_size = 0, NUM_MAX_ITERATIONS = 0, laserCloudValidNum = 0, pcd_save_interval = -1, pcd_index = 0;
@@ -688,8 +689,12 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
 
     /** closest surface search and residual computation **/
     #ifdef MP_EN
-        omp_set_num_threads(MP_PROC_NUM);
-        #pragma omp parallel for
+        // mp_threads (parameter): the S10 pins the workers on cores shared with other nodes, so a
+        // worker may start late. Dynamic chunks let the threads that run take its share, where a
+        // static split would leave it a fixed one. The loop still ends in a barrier: a worker
+        // preempted mid-chunk holds this thread until it runs again.
+        omp_set_num_threads(mp_threads);
+        #pragma omp parallel for schedule(dynamic, 32)
     #endif
     for (int i = 0; i < feats_down_size; i++)
     {
@@ -810,6 +815,7 @@ public:
         this->declare_parameter<bool>("publish.dense_publish_en", true);
         this->declare_parameter<bool>("publish.scan_bodyframe_pub_en", true);
         this->declare_parameter<int>("max_iteration", 4);
+        this->declare_parameter<int>("mp_threads", MP_PROC_NUM);
         this->declare_parameter<string>("map_file_path", "");
         this->declare_parameter<string>("common.lid_topic", "/livox/lidar");
         this->declare_parameter<string>("common.imu_topic", "/livox/imu");
@@ -846,6 +852,13 @@ public:
         this->get_parameter_or<bool>("publish.dense_publish_en", dense_pub_en, true);
         this->get_parameter_or<bool>("publish.scan_bodyframe_pub_en", scan_body_pub_en, true);
         this->get_parameter_or<int>("max_iteration", NUM_MAX_ITERATIONS, 4);
+        this->get_parameter_or<int>("mp_threads", mp_threads, MP_PROC_NUM);
+        if (mp_threads < 1) mp_threads = 1;
+        #ifdef MP_EN
+        RCLCPP_INFO(this->get_logger(), "surface search: %d OpenMP threads (built for %d)", mp_threads, MP_PROC_NUM);
+        #else
+        if (mp_threads != 1) RCLCPP_WARN(this->get_logger(), "mp_threads %d ignored: built without OpenMP (MP_EN)", mp_threads);
+        #endif
         this->get_parameter_or<string>("map_file_path", map_file_path, "");
         this->get_parameter_or<string>("common.lid_topic", lid_topic, "/livox/lidar");
         this->get_parameter_or<string>("common.imu_topic", imu_topic,"/livox/imu");
